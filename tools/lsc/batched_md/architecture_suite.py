@@ -5,6 +5,7 @@ import csv
 import json
 import os
 from pathlib import Path
+from time import monotonic
 import shutil
 import subprocess
 import sys
@@ -192,9 +193,30 @@ def run_case(a, model, method, structure, folder, mode, batch):
         cmd.extend(["--restart", str(folder / "nvt-1/RESTART")])
     print(folder.name, mode, batch, flush=True)
     with tempfile.TemporaryDirectory() as tmp, (dest / "log").open("w") as log:
-        subprocess.run(
-            cmd, cwd=tmp, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=300
-        )
+        # i-PI may keep waiting if the force-field thread raises. Preserve
+        # its traceback and avoid holding a GPU until the process timeout.
+        with subprocess.Popen(
+            cmd, cwd=tmp, stdout=log, stderr=subprocess.STDOUT
+        ) as proc:
+            deadline = monotonic() + 300
+            try:
+                while True:
+                    try:
+                        code = proc.wait(timeout=1)
+                        if code:
+                            raise subprocess.CalledProcessError(code, cmd)
+                        break
+                    except subprocess.TimeoutExpired:
+                        if "Exception in thread poll_" in (dest / "log").read_text(
+                            errors="replace"
+                        ):
+                            raise RuntimeError(f"Force thread failed in {dest}")
+                        if monotonic() > deadline:
+                            raise subprocess.TimeoutExpired(cmd, 300)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
         files = ["input.xml", "initial.npz", "evolved.npz", "timing.json"]
         if mode == "nvt" and batch == 1:
             files.append("RESTART")
@@ -216,7 +238,7 @@ def one_model(a, name, spec):
     ):
         raise ValueError(f"{name}: mismatched export or metadata")
     save(folder / "info.json", info)
-    structure = src / "box.xyz" if info["species"] == [1, 6, 8] else None
+    structure = src / "probe.xyz" if spec.get("fixture") else None
     template = structure or a.inputs / "associated/y_1.0/initial.xyz"
     save(
         folder / "inputs.json",
@@ -232,6 +254,8 @@ def one_model(a, name, spec):
                 run_case(a, model, info["method"], structure, folder, mode, batch)
         except Exception:
             traceback.print_exc()
+            if mode == "nvt" and not (folder / "nvt-1/RESTART").is_file():
+                return
     from driver import SymmetrixBeads
 
     provider = SymmetrixBeads(mace=model, template=template, method=info["method"])

@@ -64,15 +64,21 @@ def fixture(path, width, angular, species):
     torch.save(model.eval(), path)
 
 
-def mixed_box(path):
-    from ase.build import molecule
+def probe_box(path, species):
+    # Randomly initialized networks do not bind molecular water. Use a
+    # perturbed periodic array with nontrivial forces and no short bonds.
+    from ase import Atoms
     from ase.io import write
+    import numpy as np
 
-    atoms = molecule("CH3OH")
-    atoms.set_cell([4.5] * 3)
-    atoms.center()
-    atoms.pbc = True
-    write(path, atoms.repeat((4, 4, 4)))
+    rng = np.random.default_rng(180)
+    grid = np.array([8, 8, 6])
+    count = int(grid.prod())
+    numbers = np.resize([1, 1, 8] if species == [1, 8] else species, count)
+    rng.shuffle(numbers)
+    points = 2.3 * (np.indices(grid).reshape(3, -1).T + 0.5)
+    points += rng.uniform(-0.07, 0.07, size=points.shape)
+    write(path, Atoms(numbers, positions=points, cell=2.3 * grid, pbc=True))
 
 
 def prepare(name, config, root, points):
@@ -90,6 +96,8 @@ def prepare(name, config, root, points):
     if info.exists():
         old = json.loads(info.read_text())
         if old["request"] == stamp and digest(target) == old["model_sha256"]:
+            if config.get("fixture"):
+                probe_box(out / "probe.xyz", species)
             return
         raise RuntimeError(f"Stale files in {out}. Choose a fresh directory.")
     if config.get("fixture"):
@@ -111,8 +119,8 @@ def prepare(name, config, root, points):
         raise ValueError(
             f"{name}: got {found} and species {data['atomic_numbers']}, expected {spec} and {species}"
         )
-    if species == [1, 6, 8]:
-        mixed_box(out / "box.xyz")
+    if config.get("fixture"):
+        probe_box(out / "probe.xyz", species)
     temp = out / "model.tmp"
     with temp.open("w") as stream:
         json.dump(data, stream, separators=(",", ":"), allow_nan=False)

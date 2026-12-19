@@ -157,8 +157,9 @@ The extractor loads Python objects, so verify their origin before export.
 Set `DEV` to the absolute path of this directory and `INPUTS` to the
 existing physical-mass 32-bead input tree used by `run.py`. Use the 128-water,
 300 K, 1 bar, 0.25 fs template. The driver strips bias and uses a single
-standalone MACE model. A 384-atom periodic methanol box exercises H/C/O.
-The other rows use water. Exports use 256 spline points from 0.5 Å by
+standalone MACE model. The trained rows use water. The untrained probes use 384-atom periodic
+H/O or H/C/O arrays with a small random perturbation. Untrained networks
+can allow water bonds to collapse inside the spline minimum. Exports use 256 spline points from 0.5 Å by
 default. Comparisons always share one export within a row.
 
 ```bash

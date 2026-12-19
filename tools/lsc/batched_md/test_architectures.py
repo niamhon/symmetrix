@@ -147,3 +147,20 @@ def test_architecture_result(name, mode):
         assert r[key] == t["ms_step"]
         assert r["errors"][f"{mode}-{size}"]["violations"] == [0, 0, 0]
     assert r["passed"] and r["speedup"] == pytest.approx(r["scalar_ms"] / r["batch_ms"])
+
+
+@pytest.mark.parametrize("species", [[1, 8], [1, 6, 8]])
+def test_probe_geometry(tmp_path, species):
+    from ase.io import read
+    from architecture_models import probe_box
+
+    path = tmp_path / "probe.xyz"
+    probe_box(path, species)
+    atoms = read(path)
+    assert len(atoms) == 384 and set(atoms.numbers) == set(species)
+    assert atoms.pbc.all() and atoms.cell.lengths().min() > 10
+    pairs = atoms.get_all_distances(mic=True)
+    np.fill_diagonal(pairs, np.inf)
+    assert pairs.min() > 2 and np.all(pairs.min(axis=0) < 5)
+    probe_box(path, species)
+    assert read(path) == atoms
