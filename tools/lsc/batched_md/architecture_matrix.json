@@ -1,0 +1,116 @@
+{
+  "off-small": {
+    "shape": [
+      96,
+      0,
+      96
+    ],
+    "checkpoint": "models/MACE-OFF23_small.model",
+    "sha256": "165cce4cfec5a34b9c64d4ebf95de15d71106bb584b7291c8470f0749977c46f"
+  },
+  "mp-small": {
+    "shape": [
+      128,
+      0,
+      128
+    ],
+    "checkpoint": "models/2023-12-10-mace-128-L0_epoch-199.model",
+    "sha256": "db8616abb4998bfdc815495dfb24231af4e739aa123c7c0c5a34cebcb6b730cc"
+  },
+  "mp-medium": {
+    "shape": [
+      128,
+      1,
+      128
+    ],
+    "checkpoint": "models/mace-mp-0b3-medium.model",
+    "sha256": "2f2be696351ac9e94fbe01cdfb6f017679acdbd2db7645209ef55fec9826b012"
+  },
+  "off-large": {
+    "shape": [
+      224,
+      2,
+      224
+    ],
+    "checkpoint": "models/MACE-OFF23_large.model",
+    "sha256": "a29e397dbf3e7a24ac50a9b0dfc919bd5a62efa346f5895a6237b0950c1d76f4"
+  },
+  "mp-large": {
+    "shape": [
+      256,
+      1,
+      256
+    ],
+    "checkpoint": "models/MACE_MPtrj_2022.9.model",
+    "sha256": "f80e992b65ab8f88fdf26964511357c022e92704e4d9bcd086652635a8495b32"
+  },
+  "mh-1": {
+    "shape": [
+      128,
+      1,
+      512
+    ],
+    "checkpoint": "models/mace-mh-1.model",
+    "sha256": "a522eb7f59c7879963d41586528f4980baf33e086c94aa92e3eafdeccad3be47",
+    "head": "omat_pbe"
+  },
+  "water-128": {
+    "shape": [
+      128,
+      1,
+      128
+    ],
+    "checkpoint": "models/water.model",
+    "sha256": "REPLACE_WITH_YOUR_CHECKPOINT_SHA256"
+  },
+  "probe-64": {
+    "shape": [
+      64,
+      0,
+      64
+    ],
+    "fixture": true,
+    "method": "port"
+  },
+  "probe-96": {
+    "shape": [
+      96,
+      0,
+      96
+    ],
+    "fixture": true,
+    "species": [
+      1,
+      6,
+      8
+    ]
+  },
+  "water-128-port": {
+    "shape": [
+      128,
+      1,
+      128
+    ],
+    "method": "port",
+    "checkpoint": "models/water5.model",
+    "sha256": "REPLACE_WITH_YOUR_CHECKPOINT_SHA256"
+  },
+  "mp-tensor-port": {
+    "shape": [
+      128,
+      2,
+      128
+    ],
+    "method": "port",
+    "checkpoint": "models/2024-01-07-mace-128-L2_epoch-199.model",
+    "sha256": "514bd2f1938653c37929f7c275a489378f03a7e3ffb27aa2ae0ddce8d0c859c8"
+  },
+  "probe-256": {
+    "shape": [
+      256,
+      1,
+      256
+    ],
+    "fixture": true
+  }
+}

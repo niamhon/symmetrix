@@ -114,3 +114,89 @@ Run the evolved test in a directory containing only short-range runs using
 the same template and species order. The test compares at each bead's actual
 coordinates. Never use agreement between independent thermostat trajectories
 as a substitute for comparing force predictions at identical coordinates.
+
+
+## Short-range architecture regression
+
+Use this opt-in matrix to check **batching** on one CUDA GPU. The scalar
+reference is the same FP32 Symmetrix force provider called once per bead by
+i-PI 3.3.1. Both simulations have 32 beads. This comparison cannot catch an
+export or kernel error shared by both routes. Use the independent PyTorch
+checks above when validating a new potential.
+
+The test reads the exported edge width, hidden angular order and node width.
+The preset keys follow the CUDA dispatch table. Model names alone do not
+establish which kernel runs.
+
+| Matrix key | Edge width | Hidden L | Node width | Example input |
+|---|---:|---:|---:|---|
+| off-small | 96 | 0 | 96 | OFF23 small |
+| mp-small | 128 | 0 | 128 | MP-0 small |
+| mp-medium | 128 | 1 | 128 | MP-0b3 medium |
+| off-large | 224 | 2 | 224 | OFF23 large |
+| mp-large | 256 | 1 | 256 | MACE_MPtrj_2022.9 |
+| mh-1 | 128 | 1 | 512 | MH-1, omat_pbe head |
+
+The MP-0 large file named `2024-01-07-mace-128-L2_epoch-199.model` is
+128/2/128. Its test uses `port`, the generic Kokkos backend. The example
+also includes two trained short-range water checkpoints, a 64-channel
+generic probe, a 96-channel H/C/O probe and a 256-channel vector probe.
+The generated models exercise code paths only. Never use them for production science.
+
+### Prepare on CPU
+
+Copy [architecture_matrix.json](architecture_matrix.json) to a work directory
+as `matrix.json`. Provide the trusted checkpoint files listed there under
+`models/`. The public files are in [MACE-OFF](https://github.com/ACEsuit/mace-off/tree/main/mace_off23)
+and the [ACEsuit releases](https://github.com/ACEsuit/mace-foundations/releases).
+Fill in both custom water checkpoint paths and SHA-256 values. They can
+refer to the same compatible model for cross-backend coverage. The generic
+backend has separate restrictions on models with first-layer residuals.
+The extractor loads Python objects, so verify their origin before export.
+
+Set `DEV` to the absolute path of this directory and `INPUTS` to the
+existing physical-mass 32-bead input tree used by `run.py`. Use the 128-water,
+300 K, 1 bar, 0.25 fs template. The driver strips bias and uses a single
+standalone MACE model. A 384-atom periodic methanol box exercises H/C/O.
+The other rows use water. Exports use 256 spline points from 0.5 Å by
+default. Comparisons always share one export within a row.
+
+```bash
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+export NVIDIA_TF32_OVERRIDE=0
+python "$DEV/architecture_models.py" matrix.json exports
+```
+
+MACE 0.3.14 can rebuild the MH-1 head with the wrong edge width. For that
+row use a compatible exporter such as 0.3.17 and run the same command with
+`--only mh-1`. No change to the i-PI environment is required.
+
+### Run and inspect
+
+In the CUDA-enabled Symmetrix environment on one GPU, use a fresh output
+path and node-local temporary storage.
+
+```bash
+python "$DEV/architecture_suite.py" matrix.json exports "$INPUTS" results
+MACE_BEAD_RESULTS="$PWD/results" python -m pytest -q "$DEV/test_architectures.py"
+```
+
+Each row runs NVT and NPT PIMD and then TRPMD from the same scalar NVT
+restart for both routes. The suite checks that the two XML inputs differ only in batch size. It also
+checks initial positions, momenta, masses and cells, the thermostat and
+every batch size. A scalar
+call contains one bead and a full batch contains 32. Each final frame is
+replayed with the opposite call size at identical positions and cell.
+This gives 64 bead comparisons per mode. The energy, force and stress
+thresholds above apply to every bead. Numerical failures are retained.
+
+`results.csv` contains mean whole-step times after six warm-up steps and
+30 timed steps, ps/day, scalar time divided by batched time, and maximum
+absolute energy-per-atom, force and stress errors. The per-mode JSON files
+retain component violation counts and both replay directions. Inspect
+per-model and per-run logs for incomplete cases. Timings are descriptive
+and include i-PI integration. These short runs test dispatch and numerical
+consistency. Equilibrium sampling needs longer runs. After interruption, supply a new
+output directory and `--retry PREVIOUS_RESULTS` with the same environment,
+inputs, scripts and exports. Completed passing model directories are linked
+from the previous results. Keep their source directory available.
