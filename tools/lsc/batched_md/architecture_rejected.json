@@ -1,0 +1,12 @@
+{
+  "mp-tensor-port": {
+    "shape": [
+      128,
+      2,
+      128
+    ],
+    "method": "port",
+    "checkpoint": "models/2024-01-07-mace-128-L2_epoch-199.model",
+    "sha256": "514bd2f1938653c37929f7c275a489378f03a7e3ffb27aa2ae0ddce8d0c859c8"
+  }
+}

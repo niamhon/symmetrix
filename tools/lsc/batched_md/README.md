@@ -138,7 +138,10 @@ establish which kernel runs.
 | mh-1 | 128 | 1 | 512 | MH-1, omat_pbe head |
 
 The MP-0 large file named `2024-01-07-mace-128-L2_epoch-199.model` is
-128/2/128. Its test uses `port`, the generic Kokkos backend. The example
+128/2/128 with a first-layer residual. It falls outside the Foundation
+presets. The generic `port` loader also rejects this residual shape. A
+separate negative test checks that rejection explicitly. The positive
+matrix uses the 128/2/128 density-based MP-0b2 large model. The example
 also includes two trained short-range water checkpoints, a 64-channel
 generic probe, a 96-channel H/C/O probe and a 256-channel vector probe.
 The generated models exercise code paths only. Never use them for production science.
@@ -201,3 +204,17 @@ consistency. Equilibrium sampling needs longer runs. After interruption, supply 
 output directory and `--retry PREVIOUS_RESULTS` with the same environment,
 inputs, scripts and exports. Completed passing model directories are linked
 from the previous results. Keep their source directory available.
+
+
+### Check the unsupported residual model separately
+
+With the January 2024 MP-0 large checkpoint in `models/`, run the
+following opt-in check. It requires the exact loader error on both i-PI
+routes before integration. No timing or accuracy claim follows from a
+successful rejection test.
+
+```bash
+python "$DEV/architecture_models.py" "$DEV/architecture_rejected.json" exports
+INPUTS="$INPUTS" MACE_REJECTED_EXPORT="$PWD/exports/mp-tensor-port" \
+  python -m pytest -q "$DEV/test_architectures.py" -k test_first_residual_rejected
+```

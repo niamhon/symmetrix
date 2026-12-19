@@ -95,16 +95,6 @@
     "checkpoint": "models/water5.model",
     "sha256": "REPLACE_WITH_YOUR_CHECKPOINT_SHA256"
   },
-  "mp-tensor-port": {
-    "shape": [
-      128,
-      2,
-      128
-    ],
-    "method": "port",
-    "checkpoint": "models/2024-01-07-mace-128-L2_epoch-199.model",
-    "sha256": "514bd2f1938653c37929f7c275a489378f03a7e3ffb27aa2ae0ddce8d0c859c8"
-  },
   "probe-256": {
     "shape": [
       256,
@@ -112,5 +102,15 @@
       256
     ],
     "fixture": true
+  },
+  "mp-density-port": {
+    "shape": [
+      128,
+      2,
+      128
+    ],
+    "method": "port",
+    "checkpoint": "models/mace-large-density-agnesi-stress.model",
+    "sha256": "348390e758e1c90011c7675e864850f8e9c5b3e7c217f79a2b4bad1baaa657ad"
   }
 }

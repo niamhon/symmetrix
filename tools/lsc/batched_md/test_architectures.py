@@ -164,3 +164,32 @@ def test_probe_geometry(tmp_path, species):
     assert pairs.min() > 2 and np.all(pairs.min(axis=0) < 5)
     probe_box(path, species)
     assert read(path) == atoms
+
+
+@pytest.mark.skipif(
+    not os.getenv("MACE_REJECTED_EXPORT"),
+    reason="Optional GPU check for the unsupported first-residual tensor export",
+)
+@pytest.mark.parametrize("size", [1, BEADS])
+def test_first_residual_rejected(tmp_path, size):
+    """Ensure both i-PI routes report the precise loader guard, before timing."""
+    from argparse import Namespace
+    import subprocess
+    from architecture_models import digest
+    from architecture_suite import run_case
+
+    root = Path(os.environ["MACE_REJECTED_EXPORT"]).resolve()
+    info = load(root / "info.json")
+    expected = load(Path(__file__).with_name("architecture_rejected.json"))[
+        "mp-tensor-port"
+    ]
+    assert info["checkpoint_sha256"] == expected["sha256"]
+    assert info["shape"] == expected["shape"] and info["method"] == "port"
+    assert digest(root / "model.json") == info["model_sha256"]
+    args = Namespace(inputs=Path(os.environ["INPUTS"]).resolve(), warmup=0, steps=3)
+    with pytest.raises(subprocess.CalledProcessError):
+        run_case(args, root / "model.json", "port", None, tmp_path, "nvt", size)
+    trial = tmp_path / f"nvt-{size}"
+    error = (trial / "log").read_text()
+    assert "ValueError: Unsupported residual shape for batched scalar delta" in error
+    assert not (trial / "timing.json").exists()
