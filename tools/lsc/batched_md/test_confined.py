@@ -5,6 +5,7 @@ from ase import Atoms
 from ase.io import write
 import pytest
 
+import prepare_confined
 from prepare_confined import MODEL, fetch, slab
 
 
@@ -29,3 +30,13 @@ def test_make_slab(tmp_path):
         np.tile([15.9994, 2.0141018, 2.0141018], (128, 1)),
     )
     np.testing.assert_allclose(a.cell.lengths(), [80, 40, 15])
+
+
+def test_stage_nested_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(prepare_confined, "fetch", lambda name, source: name.encode())
+    out = tmp_path / "example"
+    prepare_confined.stage_inputs(out, None)
+    for name in prepare_confined.FILES:
+        assert (out / name).read_text() == name
+    with pytest.raises(FileExistsError):
+        prepare_confined.stage_inputs(out, None)

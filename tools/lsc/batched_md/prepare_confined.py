@@ -60,6 +60,15 @@ def slab(path, repeats):
     return atoms
 
 
+def stage_inputs(out, source):
+    files = {name: fetch(name, source) for name in FILES}
+    out.mkdir(parents=True)
+    for name, data in files.items():
+        path = out / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="New directory for all inputs")
@@ -70,12 +79,7 @@ def main():
     out = args.output
     if out.exists():
         parser.error("Choose a new directory to preserve previous inputs")
-    files = {name: fetch(name, args.source) for name in FILES}
-    out.mkdir(parents=True)
-    for name, data in files.items():
-        path = out / name
-        path.parent.mkdir(exist_ok=True)
-        path.write_bytes(data)
+    stage_inputs(out, args.source)
     for name, repeats in ((LOW, (4, 4, 1)), (HIGH, (4, 8, 1))):
         write(
             out / Path(name).name,
