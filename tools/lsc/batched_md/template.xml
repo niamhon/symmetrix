@@ -1,0 +1,33 @@
+<simulation verbosity="medium" threading="True" safe_stride="1000" floatformat="%24.16e">
+  <output prefix="run">
+    <properties filename="out" stride="20" flush="1">[step,time{picosecond}]</properties>
+    <trajectory filename="positions" stride="4000" cell_units="angstrom" flush="1">positions{angstrom}</trajectory>
+    <checkpoint filename="checkpoint" stride="1000" overwrite="True"/>
+  </output>
+  <total_steps>1</total_steps>
+  <total_time>3600</total_time>
+  <prng><seed>810148</seed></prng>
+  <!-- run.py inserts FFDirect, the structure path, masses and run length. -->
+  <system prefix="r00">
+    <initialize nbeads="32">
+      <file mode="ase" units="angstrom" cell_units="angstrom"/>
+      <masses mode="manual" units="dalton"/>
+      <velocities mode="thermal" units="kelvin">300</velocities>
+    </initialize>
+    <forces><force forcefield="pes" nbeads="32"/></forces>
+    <ensemble>
+      <temperature units="kelvin">300</temperature>
+      <pressure units="bar">1</pressure>
+    </ensemble>
+    <motion mode="dynamics">
+      <dynamics mode="npt">
+        <thermostat mode="pile_l"><tau units="femtosecond">20</tau></thermostat>
+        <barostat mode="isotropic">
+          <tau units="femtosecond">200</tau>
+          <thermostat mode="langevin"><tau units="femtosecond">200</tau></thermostat>
+        </barostat>
+        <timestep units="femtosecond">0.25</timestep>
+      </dynamics>
+    </motion>
+  </system>
+</simulation>

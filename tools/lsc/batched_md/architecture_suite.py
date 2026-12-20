@@ -169,10 +169,6 @@ def run_case(
     cmd = [
         sys.executable,
         str(HERE / "run.py"),
-        "--inputs",
-        str(a.inputs),
-        "--state",
-        "associated",
         "--mode",
         mode,
         "--method",
@@ -189,10 +185,14 @@ def run_case(
         str(a.steps),
         "--record",
     ]
+    if a.inputs is not None:
+        cmd.extend(["--inputs", str(a.inputs), "--state", "associated"])
     if pressure_bar is not None:
         cmd.extend(["--pressure-bar", str(pressure_bar)])
     if walls is not None:
         cmd.extend(["--walls", str(walls)])
+        if a.inputs is None:
+            cmd.extend(["--wall-interpolation", "spline"])
     if structure:
         cmd.extend(["--structure", str(structure)])
     if mode == "trpmd":

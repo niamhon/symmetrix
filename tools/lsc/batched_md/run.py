@@ -15,15 +15,19 @@ HERE = Path(__file__).resolve().parent
 
 def xml(args):
     # Retain the bead counts, mass vector, integration and PRNG settings only.
-    src = args.inputs / args.state / "y_1.0"
-    tree = ET.parse(src / "input.xml")
+    if args.inputs is None:
+        tree = ET.parse(HERE / "template.xml")
+        template = args.structure
+    else:
+        src = args.inputs / args.state / "y_1.0"
+        tree = ET.parse(src / "input.xml")
+        template = args.structure or src / "initial.xyz"
     root = tree.getroot()
     if root.find("system/initialize").get("nbeads") != "32":
         raise ValueError("Expected the physical-mass 32-bead input")
     init = root.find("system/initialize")
     init.set("nbeads", str(args.beads))
     root.find("system/forces/force").set("nbeads", str(args.beads))
-    template = args.structure or src / "initial.xyz"
     lateral = args.mode == "npt-xy"
     slab = False
     if args.structure:
@@ -40,7 +44,7 @@ def xml(args):
             and args.mode != "npt"
         ):
             raise ValueError(
-                "Partial PBC requires an xy slab with Foundation MACE and fixed-cell NVT or TRPMD"
+                "Partial PBC requires an xy slab with Foundation MACE and fixed-cell NVT, TRPMD or npt-xy"
             )
         init.find("masses").text = str(atoms.get_masses().tolist())
     if lateral and (not slab or not args.walls):
@@ -139,7 +143,11 @@ def xml(args):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--inputs", type=Path, required=True)
+    p.add_argument(
+        "--inputs",
+        type=Path,
+        help="Optional legacy water template tree (requires --state)",
+    )
     models = p.add_mutually_exclusive_group(required=True)
     models.add_argument(
         "--models",
@@ -149,7 +157,7 @@ def main():
     models.add_argument(
         "--mace", type=Path, help="Standalone short-range Symmetrix MACE JSON"
     )
-    p.add_argument("--state", choices=["associated", "dissociated"], required=True)
+    p.add_argument("--state", choices=["associated", "dissociated"])
     p.add_argument("--mode", choices=["npt", "npt-xy", "nvt", "trpmd"], required=True)
     p.add_argument(
         "--pressure-bar",
@@ -234,7 +242,12 @@ def main():
         a.structure = a.structure.resolve(strict=True)
     if Path("input.xml").exists():
         raise FileExistsError("Use an empty working directory")
-    a.inputs = a.inputs.resolve()
+    if (a.inputs is None) != (a.state is None):
+        p.error("Supply --inputs and --state together")
+    if a.inputs is None and a.structure is None:
+        p.error("Supply --structure or the legacy --inputs and --state pair")
+    if a.inputs is not None:
+        a.inputs = a.inputs.resolve(strict=True)
     if a.mace is not None:
         if (
             a.lsc_only

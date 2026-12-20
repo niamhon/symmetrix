@@ -1,7 +1,6 @@
 """CPU checks for the bounded i-PI runner. No dynamics or package writes."""
 
 import ast
-import os
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
@@ -15,9 +14,8 @@ import run
 
 @pytest.fixture
 def prepare(tmp_path, monkeypatch):
-    if "INPUTS" not in os.environ:
-        pytest.skip("Set INPUTS to the water i-PI templates")
     monkeypatch.chdir(tmp_path)
+    write("water.xyz", Atoms("HHO", cell=[15, 15, 15], pbc=True), format="extxyz")
     path = tmp_path / "standalone.json"
     path.touch()
 
@@ -28,10 +26,8 @@ def prepare(tmp_path, monkeypatch):
             [
                 "run.py",
                 "--prepare",
-                "--inputs",
-                os.environ["INPUTS"],
-                "--state",
-                "associated",
+                "--structure",
+                "water.xyz",
                 "--mode",
                 "nvt",
                 *args,
@@ -172,3 +168,47 @@ def test_lateral_invalid_pressure(prepare, opts):
     path, make = prepare
     with pytest.raises(SystemExit):
         make("--mace", str(path), "--mode", "npt-xy", *opts)
+
+
+def test_legacy_template(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    base = tmp_path / "associated/y_1.0"
+    base.mkdir(parents=True)
+    tree = ET.parse(run.HERE / "template.xml")
+    tree.find("system/initialize/masses").text = "[2,2,16]"
+    ET.SubElement(tree.getroot(), "ffsocket")
+    ET.SubElement(tree.find("system/ensemble"), "bias")
+    tree.write(base / "input.xml")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run.py",
+            "--prepare",
+            "--inputs",
+            ".",
+            "--state",
+            "associated",
+            "--models",
+            ".",
+            "--mode",
+            "npt",
+        ],
+    )
+    run.main()
+    root = ET.parse("input.xml")
+    assert root.findtext("system/initialize/file") == str(base / "initial.xyz")
+    assert root.findtext("system/initialize/masses") == "[2,2,16]"
+    assert root.find("ffsocket") is None
+    assert root.find("system/ensemble/bias") is None
+
+
+@pytest.mark.parametrize("opts", [[], ["--inputs", "."], ["--state", "associated"]])
+def test_incomplete_inputs(tmp_path, monkeypatch, opts):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys, "argv", ["run.py", "--prepare", "--models", ".", "--mode", "npt", *opts]
+    )
+    with pytest.raises(SystemExit):
+        run.main()
+    assert not Path("input.xml").exists()
