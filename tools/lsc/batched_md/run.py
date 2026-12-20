@@ -8,7 +8,7 @@ from time import perf_counter
 import xml.etree.ElementTree as ET
 import numpy as np
 from ipi.engine.simulation import Simulation
-from driver import HA, ANG
+from driver import HA, ANG, SlabWalls
 
 HERE = Path(__file__).resolve().parent
 
@@ -24,6 +24,7 @@ def xml(args):
     init.set("nbeads", str(args.beads))
     root.find("system/forces/force").set("nbeads", str(args.beads))
     template = args.structure or src / "initial.xyz"
+    lateral = args.mode == "npt-xy"
     slab = False
     if args.structure:
         from ase.io import read
@@ -42,6 +43,8 @@ def xml(args):
                 "Partial PBC requires an xy slab with Foundation MACE and fixed-cell NVT or TRPMD"
             )
         init.find("masses").text = str(atoms.get_masses().tolist())
+    if lateral and (not slab or not args.walls):
+        raise ValueError("npt-xy requires --structure with xy periodicity and --walls")
     for path in ("ffsocket", "ffplumed", "smotion", "system/ensemble/bias"):
         node = root.find(path)
         if node is not None:
@@ -59,6 +62,8 @@ def xml(args):
         if not slab:
             raise ValueError("--walls requires an xy-periodic slab")
         pars["walls"] = args.walls.resolve(strict=True)
+        if args.wall_interpolation == "spline":
+            pars["wall_interpolation"] = "spline"
     if args.mace is None:
         pars["baseline"] = args.models / "baseline.json"
         if not args.lsc_only:
@@ -78,7 +83,42 @@ def xml(args):
     ).text = "[step,time{picosecond},temperature{kelvin},kinetic_cv{electronvolt},potential{electronvolt},volume{angstrom3},pressure_cv{bar}]"
     dyn = root.find("system/motion/dynamics")
     t = dyn.find("thermostat")
-    if args.mode != "npt":
+    if lateral:
+        from lateral import validate_cell
+
+        walls = SlabWalls(args.walls, atoms, interpolation=args.wall_interpolation)
+        gap = walls.hi - walls.lo
+        validate_cell(atoms.cell.array, gap)
+        # Fail before starting a polling thread if the initial structure is invalid.
+        if not args.restart:
+            walls.apply(
+                atoms.positions[None], np.zeros(1), np.zeros((1, len(atoms), 3))
+            )
+        ens = root.find("system/ensemble")
+        ens.find("pressure").set("units", "bar")
+        ens.find("pressure").text = str(args.pressure_bar)
+        for tag in [ens.find("temperature"), init.find("velocities")]:
+            tag.set("units", "kelvin")
+            tag.text = str(args.temperature_k)
+        # z momentum is physical for an externally confined slab.
+        motion = root.find("system/motion")
+        fix = motion.find("fixcom")
+        if fix is None:
+            fix = ET.SubElement(motion, "fixcom")
+        fix.text = "False"
+        piston = dyn.find("barostat")
+        piston.set("mode", "lateral")
+        ET.SubElement(piston, "gap", units="angstrom").text = str(gap)
+        for tag, value in [
+            (t.find("tau"), 100),
+            (piston.find("tau"), 500),
+            (piston.find("thermostat/tau"), 500),
+        ]:
+            tag.set("units", "femtosecond")
+            tag.text = str(value)
+        prop = out.find("properties")
+        prop.text = prop.text.replace("pressure_cv{bar}", "stress_cv{bar}")
+    elif args.mode != "npt":
         dyn.set("mode", "nvt")
         dyn.remove(dyn.find("barostat"))
         ens = root.find("system/ensemble")
@@ -110,7 +150,22 @@ def main():
         "--mace", type=Path, help="Standalone short-range Symmetrix MACE JSON"
     )
     p.add_argument("--state", choices=["associated", "dissociated"], required=True)
-    p.add_argument("--mode", choices=["npt", "nvt", "trpmd"], required=True)
+    p.add_argument("--mode", choices=["npt", "npt-xy", "nvt", "trpmd"], required=True)
+    p.add_argument(
+        "--pressure-bar",
+        type=float,
+        help="Physical lateral pressure in bar, required for npt-xy",
+    )
+    p.add_argument(
+        "--temperature-k",
+        type=float,
+        help="Lateral PIMD target temperature in K (default 300)",
+    )
+    p.add_argument(
+        "--wall-interpolation",
+        choices=["spline", "linear"],
+        help="Default spline for npt-xy, linear otherwise",
+    )
     p.add_argument("--method", help="Default foundation for --mace, port for --models")
     p.add_argument("--engine", choices=["ipi", "cuda"], default="ipi")
     p.add_argument(
@@ -146,6 +201,23 @@ def main():
     )
     p.add_argument("--prepare", action="store_true")
     a = p.parse_args()
+    if a.mode == "npt-xy":
+        if (
+            a.pressure_bar is None
+            or not np.isfinite(a.pressure_bar)
+            or a.pressure_bar <= 0
+        ):
+            p.error("npt-xy requires a positive finite --pressure-bar")
+        if a.temperature_k is None:
+            a.temperature_k = 300.0
+        if not np.isfinite(a.temperature_k) or a.temperature_k <= 0:
+            p.error("Expected positive finite --temperature-k")
+    elif a.pressure_bar is not None or a.temperature_k is not None:
+        p.error("--pressure-bar and --temperature-k apply only to npt-xy")
+    if a.wall_interpolation and not a.walls:
+        p.error("--wall-interpolation requires --walls")
+    if not a.wall_interpolation:
+        a.wall_interpolation = "spline" if a.mode == "npt-xy" else "linear"
     if a.method is None:
         a.method = "foundation" if a.mace is not None else "port"
     if a.batch is None:
@@ -180,11 +252,33 @@ def main():
     Path("input.xml").write_text(inp)
     if a.prepare:
         return
+    if a.mode == "npt-xy":
+        from lateral import lateral_input
+
+        with lateral_input():
+            return simulate(a, inp)
+    return simulate(a, inp)
+
+
+def simulate(a, inp):
     sim = Simulation.load_from_xml(inp)
     s, driver = sim.syslist[0], sim.fflist["pes"].driver
     assert s.beads.nbeads == a.beads and s.beads.natoms == len(driver.z)
     if not a.structure:
         assert s.beads.natoms == 384
+    lateral = a.mode == "npt-xy"
+    if lateral:
+        from lateral import LateralBZP
+
+        piston = s.motion.barostat
+        if not isinstance(piston, LateralBZP) or not np.isclose(
+            piston.gap / ANG, driver.walls.hi - driver.walls.lo
+        ):
+            raise RuntimeError("Lateral barostat and wall geometry disagree")
+        # Save scalar values now. The i-PI cell array changes in place.
+        height0 = float(s.cell.h[2, 2])
+        area0 = float(s.cell.V / height0) / ANG**2
+        history = []
     thermostat = s.motion.thermostat
     centroid = thermostat._thermos[0]
     assert (centroid.T == 1 and centroid.S == 0) == (a.mode == "trpmd")
@@ -212,6 +306,8 @@ def main():
     def step(i):
         starts.append(perf_counter())
         original(i)
+        if lateral:
+            history.append((i, *piston.sample()))
         service.append(sum(driver.durations))
         driver.durations.clear()
 
@@ -263,6 +359,33 @@ def main():
         pile_lambda=float(thermostat.pilescale),
         job=os.environ.get("SLURM_JOB_ID"),
     )
+    if lateral:
+        hist = np.asarray(history)
+        if (
+            not np.isfinite(hist).all()
+            or np.any(hist[:, 1] <= 0)
+            or not np.all(hist[:, 2] == hist[0, 2])
+        ):
+            raise RuntimeError(
+                "Nonfinite lateral pressure, invalid area or changed height"
+            )
+        np.savetxt(
+            "lateral.csv",
+            hist,
+            delimiter=",",
+            header="step,area_A2,height_A,pressure_parallel_bar",
+            comments="",
+        )
+        r.update(
+            pressure_bar=a.pressure_bar,
+            temperature_k=a.temperature_k,
+            gap_A=piston.gap / ANG,
+            height_A=height0 / ANG,
+            box_equivalent_bar=a.pressure_bar * piston.gap / height0,
+            initial_area_A2=area0,
+            final_area_A2=hist[-1, 1],
+            wall_interpolation=a.wall_interpolation,
+        )
     print(json.dumps(r), flush=True)
     r.update(
         times_ms=durations.tolist(),

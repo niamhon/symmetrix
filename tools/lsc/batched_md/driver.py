@@ -15,9 +15,12 @@ ANG = unit_to_internal("length", "angstrom", 1.0)
 
 
 class SlabWalls:
-    """Fixed external planes. Linear E and F tables, matching the source ASE convention."""
+    """Fixed planes with ASE linear or LAMMPS spline wall tables."""
 
-    def __init__(self, path, atoms):
+    def __init__(self, path, atoms, interpolation="linear"):
+        if interpolation not in ("linear", "spline"):
+            raise ValueError("Expected linear or spline wall interpolation")
+        self.interpolation = interpolation
         path = Path(path)
         spec = json.loads(path.read_text())
         self.lo, self.hi = float(spec["zlo"]), float(spec["zhi"])
@@ -36,7 +39,31 @@ class SlabWalls:
                 raise ValueError(
                     f"Invalid distance, energy and force table for {symbol}"
                 )
-            self.tables.append((atoms.symbols == symbol, *data.T))
+            grid, energies, forces = data.T
+            if interpolation == "spline":
+                if self.hi - self.lo > grid[-1] or self.hi - self.lo <= grid[0]:
+                    raise ValueError("Wall gap outside spline table")
+                energies, forces = self.splines(
+                    grid, energies, forces, self.hi - self.lo
+                )
+            self.tables.append((atoms.symbols == symbol, grid, energies, forces))
+
+    @staticmethod
+    def splines(r, e, f, cutoff):
+        # LAMMPS fix wall/table spline first retabulates on a uniform grid.
+        # The energy offset at cutoff uses linear interpolation on that grid.
+        from scipy.interpolate import CubicSpline
+
+        grid = np.linspace(r[0], r[-1], len(r))
+        slopes = np.diff(f) / np.diff(r)
+        bc_f = ((1, slopes[0]), (1, slopes[-1]))
+        bc_e = ((1, -f[0]), (1, -f[-1]))
+        force = CubicSpline(r, f, bc_type=bc_f)(grid)
+        energy = CubicSpline(r, e, bc_type=bc_e)(grid)
+        energy -= np.interp(cutoff, grid, energy)
+        return CubicSpline(grid, energy, bc_type=bc_e), CubicSpline(
+            grid, force, bc_type=bc_f
+        )
 
     def apply(self, x, energies, forces):
         # The planes stay fixed under in-plane strain. Like the reference ASE
@@ -46,8 +73,12 @@ class SlabWalls:
             for distance, sign in ((z - self.lo, 1), (self.hi - z, -1)):
                 if not np.all((distance >= grid[0]) & (distance <= grid[-1])):
                     raise ValueError("Atom outside wall table range")
-                energies += np.interp(distance, grid, energy).sum(axis=1)
-                forces[:, mask, 2] += sign * np.interp(distance, grid, force)
+                if self.interpolation == "spline":
+                    energies += energy(distance).sum(axis=1)
+                    forces[:, mask, 2] += sign * force(distance)
+                else:
+                    energies += np.interp(distance, grid, energy).sum(axis=1)
+                    forces[:, mask, 2] += sign * np.interp(distance, grid, force)
 
 
 class SymmetrixBeads:
@@ -63,6 +94,7 @@ class SymmetrixBeads:
         verbosity=0,
         mace=None,
         walls=None,
+        wall_interpolation="linear",
     ):
         from symmetrix.batched_mace import BatchedMACE
 
@@ -90,7 +122,9 @@ class SymmetrixBeads:
             raise ValueError("Require zero external field")
         if walls is not None and not self.slab:
             raise ValueError("Walls require an xy-periodic slab")
-        self.walls = SlabWalls(walls, a) if walls is not None else None
+        self.walls = (
+            SlabWalls(walls, a, wall_interpolation) if walls is not None else None
+        )
         self.z = a.numbers.copy()
         self.method = method
         self.sizes = Counter()

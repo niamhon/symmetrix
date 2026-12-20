@@ -247,8 +247,8 @@ relative to the JSON. For the 15 Å cells centred on z = 7.5 Å use
 ```
 
 Each table contains distance in Å, energy in eV and force away from one
-plane in eV/Å. Both are linearly interpolated as in the repository's ASE
-calculator. The lower and upper energies add, and the upper force changes
+plane in eV/Å. Fixed-cell runs default to linear interpolation, as in the
+repository's ASE calculator. Lateral NPT defaults to splines. The lower and upper energies add, and the upper force changes
 sign. The tables contribute no cell stress. An out-of-range distance is an
 error. Without `--walls` only the MACE energy and its derivatives are used.
 The walls do not model explicit carbon atoms.
@@ -256,7 +256,7 @@ The walls do not model explicit carbon atoms.
 Add `--structure /absolute/path/slab.xyz --walls /absolute/path/walls.json`
 to **both** of the commands above, including the TRPMD restart. Preserve
 the desired isotope masses in the extended XYZ. Use a fixed cell with
-`--mode nvt` or `--mode trpmd`. For in-plane NPT use the LAMMPS
+`--mode nvt` or `--mode trpmd`. For classical in-plane NPT use the LAMMPS
 `boundary p p f` input with `symmetrix/mace/foundation/float32/kk` and
 the two pairs of `fix wall/table` commands. LAMMPS uses splines and shifts
 each table to zero at its cutoff. Compare wall energies with this shift
@@ -266,3 +266,61 @@ Set `SLAB_MODEL` to an exported water JSON and run
 `python -m pytest -q "$DEV/test_slabs.py" "$DEV/test_inputs.py"` to check
 interpolation, allowed ensembles, multiple images and agreement with
 the independent scalar neighbour search.
+
+### Lateral PIMD with the i-PI runner
+
+Use `--mode npt-xy` with the above slab and wall inputs. The pressure
+argument is the **physical lateral pressure in bar**. Here 4,000,000 bar
+means 400 GPa. Work in a fresh directory on one GPU.
+
+```bash
+python "$DEV/run.py" --inputs "$INPUTS" --state associated \
+  --mace "$SHORT_MODEL" --method foundation --structure "$SLAB" --walls "$WALLS" \
+  --mode npt-xy --pressure-bar 4000000 --temperature-k 300 \
+  --beads 32 --batch 32 --warmup 20 --steps 100 --record
+```
+
+The `associated` flag selects the i-PI template. The slab file supplies
+the cell, positions and isotope masses. Both `--structure` and `--walls`
+are required. The runner removes the original PLUMED and bias inputs.
+Set `--batch 1` for scalar i-PI at the same bead count. The ordinary
+`--mode npt` remains restricted to fully periodic boxes.
+
+The [paper's pressure definition](https://borowiecki.dev/pdf/2611.41780#page=10)
+uses in-plane area A times the wall separation w. For fixed height Lz,
+the pressure is the mean of the xx and yy full-box centroid-virial
+components multiplied by Lz/w. No z component enters the piston. For a
+15 Å cell with a 5 Å wall gap, the equivalent full-box target is one
+third of the physical target. The runner handles the conversion.
+
+The i-PI 3.3.1 extension in `lateral.py` couples x and y through one
+log-length variable. A common scale updates both in-plane vectors,
+preserving their angle and length ratio. The underlying BZP propagator
+scales the ring-polymer centroid only. Its work is proportional to
+P × A × w and the area measure contributes the two-dimensional Jacobian
+term. The barostat retains i-PI's fictitious piston mass. Internal modes
+are propagated by i-PI. The two planes stay fixed while atoms move in z.
+The centroid thermostat uses PILE-L with 100 fs damping. The piston
+timescale and its Langevin damping are 500 fs. These settings implement
+the [lateral pressure constraint](https://borowiecki.dev/pdf/2611.41780#page=11)
+with a 0.25 fs quantum integration step at a fixed target temperature.
+The paper uses a classical 1 fs Nosé–Hoover protocol.
+
+Spline walls use the tabulated distances and forces, a uniform resampling
+with as many points as input rows and an energy offset at the wall gap.
+Use `--wall-interpolation spline` also for fixed-cell follow-ups to retain
+the same wall Hamiltonian. For comparison with the ASE wall helper use
+`--wall-interpolation linear`. The external planes contribute no lateral work.
+
+Read `lateral.csv` for physical pressure in bar, area in Å² and box height
+in Å. The ordinary i-PI `stress_cv` tensor uses the full cell. The timing
+file includes the target and its full-box equivalent. This is a bounded
+benchmark with a fresh thermostat initialization. Use the runner for
+these simulations. The custom XML barostat is registered only during the
+run and a stock i-PI invocation cannot parse it. To read full XML
+checkpoints in Python, use `with lateral.lateral_input():` around
+`Simulation.load_from_xml` and the run, and extend the total step count.
+The runner's `--restart` loads bead and cell initialization data only.
+
+Run `python -m pytest -q "$DEV/test_lateral.py" "$DEV/test_inputs.py" "$DEV/test_slabs.py"`
+with `INPUTS` set and `SLAB_MODEL` pointing to the exported H/O JSON.

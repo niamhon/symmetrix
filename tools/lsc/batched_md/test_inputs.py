@@ -132,3 +132,43 @@ def test_slab_input(prepare, mode):
     root = make(*args)
     assert f"walls: {path}" in root.findtext("ffdirect/parameters")
     assert root.find("system/motion/dynamics/barostat") is None
+
+
+def test_lateral_pressure(prepare):
+    import json
+
+    path, make = prepare
+    a = Atoms("H", positions=[[0, 0, 7.5]], cell=[10, 10, 15], pbc=[True, True, False])
+    write("slab.xyz", a, format="extxyz")
+    np.savetxt("table", [[0, 0, 0], [5, 0, 0]])
+    Path("walls.json").write_text(
+        json.dumps(dict(zlo=5, zhi=10, tables={"H": "table"}))
+    )
+    root = make(
+        "--mace",
+        str(path),
+        "--structure",
+        "slab.xyz",
+        "--mode",
+        "npt-xy",
+        "--walls",
+        "walls.json",
+        "--pressure-bar",
+        "4000000",
+    )
+    dyn = root.find("system/motion/dynamics")
+    assert dyn.get("mode") == "npt"
+    assert dyn.find("barostat").get("mode") == "lateral"
+    assert float(dyn.findtext("barostat/gap")) == 5
+    assert float(root.findtext("system/ensemble/pressure")) == 4.0e6
+    assert root.findtext("system/motion/fixcom") == "False"
+    assert "wall_interpolation: spline" in root.findtext("ffdirect/parameters")
+
+
+@pytest.mark.parametrize(
+    "opts", [[], ["--pressure-bar", "nan"], ["--pressure-bar", "-1"]]
+)
+def test_lateral_invalid_pressure(prepare, opts):
+    path, make = prepare
+    with pytest.raises(SystemExit):
+        make("--mace", str(path), "--mode", "npt-xy", *opts)
