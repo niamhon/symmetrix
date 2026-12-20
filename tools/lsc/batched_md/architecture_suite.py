@@ -161,7 +161,7 @@ def check_pair(provider, folder, mode):
     )
 
 
-def run_case(a, model, method, structure, folder, mode, batch):
+def run_case(a, model, method, structure, folder, mode, batch, *, walls=None):
     dest = folder / f"{mode}-{batch}"
     dest.mkdir()
     cmd = [
@@ -187,6 +187,8 @@ def run_case(a, model, method, structure, folder, mode, batch):
         str(a.steps),
         "--record",
     ]
+    if walls is not None:
+        cmd.extend(["--walls", str(walls)])
     if structure:
         cmd.extend(["--structure", str(structure)])
     if mode == "trpmd":

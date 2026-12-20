@@ -196,7 +196,7 @@ PYBIND11_MODULE(_mace_foundation, m)
              }),
              py::arg("model_file"), py::arg("device") = "cuda", py::arg("dtype") = "float64", py::arg("skin") = 1.0)
         .def("compute_beads", [](Evaluator& self, Array<double> x, Array<int> numbers,
-                                 Array<double> cells) {
+                                 Array<double> cells, bool slab) {
             if (x.ndim() != 3 || x.shape(2) != 3 || x.shape(0) < 1 || x.shape(0) > 256 ||
                 x.shape(1) < 1 || x.shape(1) > 1024 || numbers.ndim() != 1 ||
                 numbers.size() != x.shape(1) || cells.ndim() != 3 ||
@@ -207,10 +207,10 @@ PYBIND11_MODULE(_mace_foundation, m)
             {
                 py::gil_scoped_release release;
                 self.compute_beads(b, n, x.data(), numbers.data(), cells.data(),
-                                   forces.mutable_data(), summary.mutable_data());
+                                   forces.mutable_data(), summary.mutable_data(), slab);
             }
             return py::make_tuple(summary, forces);
-        }, py::arg("x"), py::arg("numbers"), py::arg("cells"))
+        }, py::arg("x"), py::arg("numbers"), py::arg("cells"), py::arg("slab") = false)
         .def("compute",
              [](Evaluator& self, Array<double> x, Array<int> numbers, Array<double> cell,
                 Array<bool> pbc, bool energies) {

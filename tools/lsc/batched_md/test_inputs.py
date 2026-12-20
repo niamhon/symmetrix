@@ -108,3 +108,27 @@ def test_existing_lsc(prepare):
         "mace:" not in params and "baseline.json" in params and "delta.json" in params
     )
     assert root.findtext("ffdirect/batch_size") == "32"
+
+
+@pytest.mark.parametrize("mode", ["nvt", "trpmd", "npt"])
+def test_slab_input(prepare, mode):
+    path, make = prepare
+    a = Atoms("HHO", cell=[15, 15, 8], pbc=[True, True, False])
+    write("slab.xyz", a, format="extxyz")
+    args = (
+        "--mace",
+        str(path),
+        "--structure",
+        "slab.xyz",
+        "--mode",
+        mode,
+        "--walls",
+        str(path),
+    )
+    if mode == "npt":
+        with pytest.raises(ValueError, match="fixed-cell"):
+            make(*args)
+        return
+    root = make(*args)
+    assert f"walls: {path}" in root.findtext("ffdirect/parameters")
+    assert root.find("system/motion/dynamics/barostat") is None

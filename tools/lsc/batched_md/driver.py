@@ -1,6 +1,8 @@
 """In-process i-PI 3.3.1 force provider for periodic short-range MACE or LSC + optional delta."""
 
 from collections import Counter
+import json
+from pathlib import Path
 from time import perf_counter
 import numpy as np
 from ase.io import read
@@ -10,6 +12,42 @@ __DRIVER_NAME__ = "symmetrix_beads"
 __DRIVER_CLASS__ = "SymmetrixBeads"
 HA = unit_to_internal("energy", "electronvolt", 1.0)
 ANG = unit_to_internal("length", "angstrom", 1.0)
+
+
+class SlabWalls:
+    """Fixed external planes. Linear E and F tables, matching the source ASE convention."""
+
+    def __init__(self, path, atoms):
+        path = Path(path)
+        spec = json.loads(path.read_text())
+        self.lo, self.hi = float(spec["zlo"]), float(spec["zhi"])
+        if not (np.isfinite([self.lo, self.hi]).all() and self.lo < self.hi):
+            raise ValueError("Invalid wall positions")
+        self.tables = []
+        for symbol in sorted(set(atoms.get_chemical_symbols())):
+            data = np.loadtxt(path.parent / spec["tables"][symbol], ndmin=2)
+            if (
+                data.shape[1] != 3
+                or len(data) < 2
+                or not np.isfinite(data).all()
+                or data[0, 0] < 0
+                or np.any(np.diff(data[:, 0]) <= 0)
+            ):
+                raise ValueError(
+                    f"Invalid distance, energy and force table for {symbol}"
+                )
+            self.tables.append((atoms.symbols == symbol, *data.T))
+
+    def apply(self, x, energies, forces):
+        # The planes stay fixed under in-plane strain. Like the reference ASE
+        # calculator, no wall contribution to the cell stress is requested.
+        for mask, grid, energy, force in self.tables:
+            z = x[:, mask, 2]
+            for distance, sign in ((z - self.lo, 1), (self.hi - z, -1)):
+                if not np.all((distance >= grid[0]) & (distance <= grid[-1])):
+                    raise ValueError("Atom outside wall table range")
+                energies += np.interp(distance, grid, energy).sum(axis=1)
+                forces[:, mask, 2] += sign * np.interp(distance, grid, force)
 
 
 class SymmetrixBeads:
@@ -24,6 +62,7 @@ class SymmetrixBeads:
         mesh_order=8,
         verbosity=0,
         mace=None,
+        walls=None,
     ):
         from symmetrix.batched_mace import BatchedMACE
 
@@ -40,8 +79,18 @@ class SymmetrixBeads:
         if template is None:
             raise ValueError("A template is required for species and atom order")
         a = read(template)
-        if not a.pbc.all() or np.any(a.info.get("external_field", 0.0)):
-            raise ValueError("Require full periodicity and zero external field")
+        self.slab = np.array_equal(a.pbc, [True, True, False])
+        if not a.pbc.all() and not (
+            self.slab and mace is not None and method == "foundation"
+        ):
+            raise ValueError(
+                "Only standalone Foundation MACE accepts xy-periodic slabs"
+            )
+        if np.any(a.info.get("external_field", 0.0)):
+            raise ValueError("Require zero external field")
+        if walls is not None and not self.slab:
+            raise ValueError("Walls require an xy-periodic slab")
+        self.walls = SlabWalls(walls, a) if walls is not None else None
         self.z = a.numbers.copy()
         self.method = method
         self.sizes = Counter()
@@ -92,7 +141,12 @@ class SymmetrixBeads:
     def physical(self, x, h):
         if self.method == "foundation":
             # CUDA returns [energy, xx, yy, zz, xy, xz, yz] in eV.
-            values, forces = self.base.compute_beads(x, self.z, h)
+            if self.slab:
+                values, forces = self.base.compute_beads(x, self.z, h, slab=True)
+                if self.walls is not None:
+                    self.walls.apply(x, values[:, 0], forces)
+            else:
+                values, forces = self.base.compute_beads(x, self.z, h)
             virials = values[:, [[1, 4, 5], [4, 2, 6], [5, 6, 3]]]
             return [
                 dict(energy=float(values[i, 0]), forces=forces[i], virial=virials[i])

@@ -24,13 +24,22 @@ def xml(args):
     init.set("nbeads", str(args.beads))
     root.find("system/forces/force").set("nbeads", str(args.beads))
     template = args.structure or src / "initial.xyz"
+    slab = False
     if args.structure:
         from ase.io import read
 
         atoms = read(template)
-        if not atoms.pbc.all() or not len(atoms) or np.any(atoms.get_masses() <= 0):
+        slab = np.array_equal(atoms.pbc, [True, True, False])
+        if not len(atoms) or not np.all(atoms.get_masses() > 0):
+            raise ValueError("A nonempty structure with physical masses is required")
+        if not atoms.pbc.all() and not (
+            slab
+            and args.mace is not None
+            and args.method == "foundation"
+            and args.mode != "npt"
+        ):
             raise ValueError(
-                "A nonempty fully periodic structure with physical masses is required"
+                "Partial PBC requires an xy slab with Foundation MACE and fixed-cell NVT or TRPMD"
             )
         init.find("masses").text = str(atoms.get_masses().tolist())
     for path in ("ffsocket", "ffplumed", "smotion", "system/ensemble/bias"):
@@ -46,7 +55,11 @@ def xml(args):
     pars = dict(template=template, method=args.method, skin=args.skin)
     if args.mace is not None:
         pars["mace"] = args.mace
-    else:
+    if args.walls:
+        if not slab:
+            raise ValueError("--walls requires an xy-periodic slab")
+        pars["walls"] = args.walls.resolve(strict=True)
+    if args.mace is None:
         pars["baseline"] = args.models / "baseline.json"
         if not args.lsc_only:
             pars["delta"] = args.models / "delta.json"
@@ -102,6 +115,9 @@ def main():
     p.add_argument("--engine", choices=["ipi", "cuda"], default="ipi")
     p.add_argument(
         "--seed", type=int, default=83931, help="Independent CUDA thermostat seed"
+    )
+    p.add_argument(
+        "--walls", type=Path, help="Fixed slab wall JSON (zlo, zhi, tables by symbol)"
     )
     p.add_argument("--skin", type=float, default=0.0)
     p.add_argument(

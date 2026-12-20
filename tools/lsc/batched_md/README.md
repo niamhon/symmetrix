@@ -99,7 +99,8 @@ barostat and random stream belong to i-PI. There is no socket or LAMMPS process.
   Reuse a restart only with its matching structure, bead count and atom order.
 * `--method foundation` accepts FP32 CUDA foundation presets. The dense GPU
   search is for small cells with at most 1024 atoms, at most 256 beads per
-  call, a shared species order, and diagonal cells longer than twice the cutoff.
+  call and a shared species order. Fully periodic cells must be diagonal with
+  sides longer than twice the cutoff. See below for the separate xy-slab mode.
   Neighbors never cross between beads. The virial uses the minimum-image edge
   vectors and is accumulated per bead after mapping sorted rows to atoms.
 * `--method port` uses the generic Kokkos MACE evaluator with a CPU-built
@@ -218,3 +219,50 @@ python "$DEV/architecture_models.py" "$DEV/architecture_rejected.json" exports
 INPUTS="$INPUTS" MACE_REJECTED_EXPORT="$PWD/exports/mp-tensor-port" \
   python -m pytest -q "$DEV/test_architectures.py" -k test_first_residual_rejected
 ```
+
+
+## Confined water with a short-range Foundation model
+
+A structure with `pbc="T T F"` selects open z and periodic xy for standalone
+FP32 Foundation MACE. Set these flags explicitly even if an input crystal
+uses three periodic directions. Use a right-handed cell with the first two
+vectors in xy and the third along positive z. The CUDA search includes all
+in-plane images within the cutoff, even in tilted and small cells. It does
+not wrap z. The number of candidates grows with the required image count.
+
+The [confined-water model](https://github.com/fast-group-cam/high-p-phase-transitions/tree/02cc0dc94889b61f7b2c5c18ff4bf7ff1b4ec090/model)
+fits the 128-channel scalar preset. Convert it with the command above using
+the H and O species in that order. The validation used 1024 spline points.
+The optional `--walls walls.json` adds two external planes, with file paths
+relative to the JSON. For the 15 Å cells centred on z = 7.5 Å use
+
+```json
+{
+  "zlo": 5.0, "zhi": 10.0,
+  "tables": {
+    "H": "wall_potential/H_graphene_EF.dat",
+    "O": "wall_potential/O_graphene_EF.dat"
+  }
+}
+```
+
+Each table contains distance in Å, energy in eV and force away from one
+plane in eV/Å. Both are linearly interpolated as in the repository's ASE
+calculator. The lower and upper energies add, and the upper force changes
+sign. The tables contribute no cell stress. An out-of-range distance is an
+error. Without `--walls` only the MACE energy and its derivatives are used.
+The walls do not model explicit carbon atoms.
+
+Add `--structure /absolute/path/slab.xyz --walls /absolute/path/walls.json`
+to **both** of the commands above, including the TRPMD restart. Preserve
+the desired isotope masses in the extended XYZ. Use a fixed cell with
+`--mode nvt` or `--mode trpmd`. For in-plane NPT use the LAMMPS
+`boundary p p f` input with `symmetrix/mace/foundation/float32/kk` and
+the two pairs of `fix wall/table` commands. LAMMPS uses splines and shifts
+each table to zero at its cutoff. Compare wall energies with this shift
+accounted for. A full three-dimensional pressure is not an in-plane pressure.
+
+Set `SLAB_MODEL` to an exported water JSON and run
+`python -m pytest -q "$DEV/test_slabs.py" "$DEV/test_inputs.py"` to check
+interpolation, allowed ensembles, multiple images and agreement with
+the independent scalar neighbour search.

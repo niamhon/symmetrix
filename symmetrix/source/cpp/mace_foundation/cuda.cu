@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -14,7 +16,9 @@ namespace {
 
 constexpr unsigned ERR_SHORT = 4;
 
-struct Atoms { const double *x, *cell; const int *first, *j, *S; double* f; int bead_size = 0; };
+struct Atoms { const double *x, *cell; const int *first, *j, *S; double* f; int bead_size = 0;
+    int slab_width = 0, images = 1;
+};
 
 // A nonzero bead size enables a dense candidate scan limited to the same bead.
 // The cutoff check in k_count/k_fill still decides which edges reach the network.
@@ -22,14 +26,36 @@ __device__ inline int begin_row(const Atoms& a, int i) {
     return a.bead_size ? (i/a.bead_size)*a.bead_size : a.first[i];
 }
 __device__ inline int end_row(const Atoms& a, int i) {
-    return a.bead_size ? begin_row(a,i) + a.bead_size : a.first[i+1];
+    return a.bead_size ? begin_row(a,i) + a.bead_size*a.images : a.first[i+1];
 }
-__device__ inline int neighbor(const Atoms& a, int c) { return a.bead_size ? c : a.j[c]; }
+// Retain self images in small slabs. Only the zero shift is a self edge.
+__device__ inline bool self_edge(const Atoms& a, int i, int c) {
+    return a.bead_size && c == i + (a.images/2)*a.bead_size;
+}
+__device__ inline int neighbor(const Atoms& a, int i, int c) {
+    if (!a.bead_size) return a.j[c];
+    return a.images == 1 ? c : begin_row(a,i) + c%a.bead_size;
+}
 __device__ inline double wrap(double x, double length) { return x - length*nearbyint(x/length); }
 
 __device__ __forceinline__ void displacement(const Atoms& A, int i, int c, double& dx, double& dy, double& dz) {
     if (A.bead_size) {
         const double* h = A.cell + 9*(i/A.bead_size);
+        if (A.slab_width) {
+            const int j = neighbor(A,i,c);
+            const int image = (c - begin_row(A,i))/A.bead_size - A.images/2;
+            const int sx = (image + A.images/2)%A.slab_width - A.slab_width/2;
+            const int sy = (image - sx)/A.slab_width;
+            const double x = A.x[3*j] - A.x[3*i];
+            const double y = A.x[3*j+1] - A.x[3*i+1];
+            const double det = h[0]*h[4] - h[1]*h[3];
+            const double u = sx - nearbyint((x*h[4] - y*h[3])/det);
+            const double v = sy - nearbyint((y*h[0] - x*h[1])/det);
+            dx = x + u*h[0] + v*h[3];
+            dy = y + u*h[1] + v*h[4];
+            dz = A.x[3*j+2] - A.x[3*i+2];
+            return;
+        }
         dx = wrap(A.x[3*c]   - A.x[3*i],   h[0]);
         dy = wrap(A.x[3*c+1] - A.x[3*i+1], h[4]);
         dz = wrap(A.x[3*c+2] - A.x[3*i+2], h[8]);
@@ -52,10 +78,10 @@ template <class real> __global__ void k_count(Model<real> M, Graph<real> G, Atom
     __syncwarp();
     const int i = G.atom[n];
     for (int c = begin_row(A,i) + lane; c < end_row(A,i); c += 32) {
-        if (A.bead_size && i == c) continue;
+        if (self_edge(A,i,c)) continue;
         double dx, dy, dz;
         displacement(A, i, c, dx, dy, dz);
-        if (dx*dx + dy*dy + dz*dz < M.r_cut2) atomicAdd(&cnt[G.elem_all[neighbor(A,c)]], 1);
+        if (dx*dx + dy*dy + dz*dz < M.r_cut2) atomicAdd(&cnt[G.elem_all[neighbor(A,i,c)]], 1);
     }
     __syncwarp();
     int total = 0;
@@ -96,8 +122,8 @@ template <class real> __global__ void k_fill(Model<real> M, Graph<real> G, Atoms
         double dy = 0;
         double dz = 0;
         double r2 = 0;
-        if (jj < end_row(A,i) && !(A.bead_size && i == jj)) {
-            j = neighbor(A,jj);
+        if (jj < end_row(A,i) && !self_edge(A,i,jj)) {
+            j = neighbor(A,i,jj);
             displacement(A, i, jj, dx, dy, dz);
             r2 = dx*dx + dy*dy + dz*dz;
             if (r2 < M.r_cut2) b = G.elem_all[j];
@@ -178,8 +204,8 @@ struct MACEFoundationCUDA : Evaluator {
     ~MACEFoundationCUDA() override;
     double compute(int n, const double* x, const int* numbers, const double* cell, const bool* pbc,
                    double* forces, double* virial, double* energies) override;
-    void compute_beads(int, int, const double*, const int*, const double*, double*, double*) override;
-    double evaluate(int, const double*, const int*, const double*, const bool*, double*, double*, double*, int);
+    void compute_beads(int, int, const double*, const int*, const double*, double*, double*, bool) override;
+    double evaluate(int, const double*, const int*, const double*, const bool*, double*, double*, double*, int, int = 0, int = 1);
     template <class Sh> double compute_shape(int, const double*, const double*, double*, double*, double*);
     template <class Sh>
     void compute_node_energies_forces(const Model<Precision>&, const Graph<Precision>&, const Atoms&, bool);
@@ -188,7 +214,7 @@ struct MACEFoundationCUDA : Evaluator {
 
     MACEFoundationCuda<Precision, mixed> mace;
     double skin;
-    int natoms = -1, bead_size = 0;
+    int natoms = -1, bead_size = 0, slab_width = 0, images = 1;
     Buffer<double> bead_out;
     std::vector<double> x0, cell0;
     std::vector<int> numbers0;
@@ -221,29 +247,53 @@ double MACEFoundationCUDA<Precision, mixed>::compute(int n, const double* x, con
 
 template <class Precision, bool mixed>
 void MACEFoundationCUDA<Precision, mixed>::compute_beads(int b, int n, const double* x, const int* numbers,
-        const double* cells, double* forces, double* summary)
+        const double* cells, double* forces, double* summary, bool slab)
 {
     if (mixed || !std::is_same_v<Precision,float>)
         throw std::invalid_argument("Bead mode requires float32");
-    for (int k=0; k<9*b; ++k) {
+    int width = 0, height = 1;
+    if (slab) {
+        // After rounding each fractional displacement, its residual is in [-1/2,1/2].
+        // Project the cutoff onto the two reciprocal vectors to bound ALL images,
+        // including those in tilted cells where the rounded image is not the closest.
+        const auto count = [&](double reciprocal) {
+            const double m = std::floor(0.5 + mace.r_cut*reciprocal);
+            if (!std::isfinite(m) || m > 1024)
+                throw std::invalid_argument("Excessive number of slab images");
+            return 2*int(m) + 1;
+        };
+        for (int k=0; k<b; ++k) {
+            const double* h = cells + 9*k;
+            const double area = h[0]*h[4] - h[1]*h[3];
+            if (!std::all_of(h,h+9,[](double v){return std::isfinite(v);}) ||
+                !std::isfinite(area) || area <= 0 || h[8] <= 0 ||
+                h[2] != 0 || h[5] != 0 || h[6] != 0 || h[7] != 0)
+                throw std::invalid_argument("Slabs require a right-handed xy cell and a perpendicular z axis");
+            width = std::max(width, count(std::hypot(h[3],h[4])/area));
+            height = std::max(height, count(std::hypot(h[0],h[1])/area));
+        }
+        if (static_cast<long long>(b)*n*n*width*height > std::numeric_limits<int>::max())
+            throw std::invalid_argument("Too many slab candidates for 32-bit edge indices");
+    } else for (int k=0; k<9*b; ++k) {
         const auto v = cells[k];
         if (!std::isfinite(v) || (k%9%4 == 0 ? v <= 2*mace.r_cut : v != 0))
             throw std::invalid_argument("Need orthorhombic cells with lengths greater than twice the cutoff");
     }
     if (!std::all_of(x, x+3*b*n, [](double v){return std::isfinite(v);}))
         throw std::invalid_argument("Nonfinite bead coordinates");
-    const bool periodic[] = {true,true,true};
+    const bool periodic[] = {true,true,!slab};
     std::vector<int> z(b*n);
     for (int k=0; k<b; ++k) std::copy_n(numbers,n,z.data()+k*n);
-    evaluate(b*n,x,z.data(),cells,periodic,forces,summary,nullptr,n);
+    evaluate(b*n,x,z.data(),cells,periodic,forces,summary,nullptr,n,width,slab ? width*height : 1);
 }
 
 template <class Precision, bool mixed>
 double MACEFoundationCUDA<Precision, mixed>::evaluate(int n, const double* x, const int* numbers,
-    const double* cell, const bool* pbc, double* forces, double* virial, double* energies, int per_bead) {
+    const double* cell, const bool* pbc, double* forces, double* virial, double* energies, int per_bead, int width, int image_count) {
     std::fill(virial, virial + 6, 0.0);
     if (n == 0) return 0;
-    bool rebuild = n != natoms || per_bead != bead_size || !std::equal(numbers, numbers+n, numbers0.begin()) ||
+    bool rebuild = width != slab_width || image_count != images ||
+        n != natoms || per_bead != bead_size || !std::equal(numbers, numbers+n, numbers0.begin()) ||
         (!per_bead && (!std::equal(cell, cell+9, cell0.begin()) || !std::equal(pbc, pbc+3, pbc0.begin())));
     for (int i = 0; !per_bead && !rebuild && i < n; ++i) {
         const double dx = x[3*i] - x0[3*i];
@@ -263,6 +313,8 @@ double MACEFoundationCUDA<Precision, mixed>::evaluate(int n, const double* x, co
             el[i] = int(it - mace.atomic_numbers.begin());
         }
         bead_size = per_bead;
+        slab_width = width;
+        images = image_count;
         if (!bead_size) neighbor_list(n, x, cell, pbc, mace.r_cut + skin, nl);
 
         std::vector<int> nodes;
@@ -295,7 +347,7 @@ double MACEFoundationCUDA<Precision, mixed>::evaluate(int n, const double* x, co
         celld.reserve(bead_size ? 9*(n/bead_size) : 9);
         if (bead_size) bead_out.reserve(7*(n/bead_size));
 
-        mace.reserve(bead_size ? long(n)*bead_size : std::max<long>(nl.j.size(), 1));
+        mace.reserve(bead_size ? long(n)*bead_size*images : std::max<long>(nl.j.size(), 1));
         CHECK(cudaStreamSynchronize(mace.stream));
 
         natoms = n;
@@ -321,9 +373,10 @@ double MACEFoundationCUDA<Precision, mixed>::compute_shape(int n, const double* 
 
     const Model<Precision> M = mace.model();
     const Graph<Precision> G = mace.graph();
-    const Atoms A{xd, celld, nl_first, nl_j, nl_S, fd, bead_size};
+    const Atoms A{xd, celld, nl_first, nl_j, nl_S, fd, bead_size, slab_width, images};
 
-    std::vector<const void*> key = {(const void*)(long)bead_size, (const void*)(long)mace.N, A.x, A.cell, A.first, A.j, A.S, A.f,
+    std::vector<const void*> key = {(const void*)(long)slab_width, (const void*)(long)images,
+        (const void*)(long)bead_size, (const void*)(long)mace.N, A.x, A.cell, A.first, A.j, A.S, A.f,
         G.atom, G.elem, G.row_of_atom, G.count, G.start, G.seg, G.elem_all, G.geometry, G.neigh_indices, G.row_pair,
         G.edge_forces, G.Phi0, G.A0, G.M0, G.H1,
         G.Phi1, G.A1, G.H1_adj, G.A1_adj, G.dPhi1, G.M0_adj, G.A0_adj, G.Phi0_adj, G.s0, G.s1, G.dot0, G.dot1,
