@@ -83,7 +83,8 @@ On a compute node with one visible H100, activate the environment and restore
 nvidia-smi -L
 SLAB_MODEL="$DATA/model.json" python -m pytest -q \
   "$DEV"/test_{inputs,lateral,slabs,confined}.py
-python "$DEV/check_confined.py" "$DATA" "$PWD/checks"
+python "$DEV/check_confined.py" "$DATA" "$PWD/checks" > checks.log && \
+  grep -E "scalar [0-9]|All checks passed" checks.log
 ```
 
 `check_confined.py` runs the full example suite. It compares
@@ -100,6 +101,36 @@ lateral checkpoint. Read `checks/results.json` and the individual run logs.
 | Energy per atom | 1e-6 eV | 0 |
 | Force component | 8e-5 eV/Å | 1e-4 |
 | Potential stress component | 5e-7 eV/Å³ | 1e-4 |
+
+### Reference results on one H100 PCIe
+
+The fresh Linux build passed 38 targeted pytest checks. The values below
+are means over 100 complete step intervals after 20 warm-up steps on one
+H100 PCIe 80 GB and one CPU thread. Both columns use i-PI 3.3.1, the
+same FP32 Symmetrix model, spline walls and 32 beads. The speedup is
+scalar time divided by batched time. Hardware and system load affect timings.
+
+| Example | Scalar ms/step | Batched ms/step | Batched ns/day | Speedup |
+|---|---:|---:|---:|---:|
+| Flat square, lateral NPT at 10 bar | 23.76 | 14.54 | 1.485 | 1.63× |
+| Flat square, NVT | 24.21 | 14.79 | 1.461 | 1.64× |
+| Flat square, TRPMD | 24.19 | 14.90 | 1.450 | 1.62× |
+| Rhombic, lateral NPT at 400 GPa | 32.49 | 21.04 | 1.027 | 1.54× |
+
+Maximum absolute errors use per-atom energy and individual force and stress
+components. Each row covers the most discrepant component or structure in
+the indicated comparison.
+
+| Comparison | Energy (eV/atom) | Force (eV/Å) | Stress (eV/Å³) |
+|---|---:|---:|---:|
+| Flat square vs FP64 MACE/ASE | 1.28e-7 | 3.37e-6 | 1.24e-8 |
+| Rhombic vs FP64 MACE/ASE | 6.27e-7 | 8.99e-6 | 9.21e-8 |
+| All four batched vs scalar replays | 1.91e-8 | 2.56e-6 | 6.95e-9 |
+
+Both lateral runs changed area while maintaining a constant 15 Å height.
+The final lateral pressures agreed with independent reconstructions from the
+saved momenta, positions, forces and virials to within 1.4e-9 bar. This checks
+the estimator. Each trajectory is only about 30 fs long.
 
 ## 4. Run individual examples
 
