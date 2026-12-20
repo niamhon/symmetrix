@@ -7,6 +7,13 @@
 
 -----
 
+### Batched PIMD and TRPMD on one GPU
+
+Start with the [installation guide and confined-water examples](tools/lsc/batched_md/QUICKSTART.md).
+The i-PI runner supports fixed-cell PIMD, TRPMD and lateral NPT for short-range
+Foundation MACE. See the [bulk documentation](tools/lsc/batched_md/README.md)
+for LSC and other short-range models.
+
 ### Python package and ASE calculator
 
 See the `symmetrix` [README](symmetrix/README.md) to build and use the Python package.

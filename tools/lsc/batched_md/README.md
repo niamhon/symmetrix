@@ -1,5 +1,7 @@
 # Batched, unbiased i-PI dynamics with LSC and short-range MACE
 
+For a fresh installation and standalone water examples, start with the [quickstart](QUICKSTART.md).
+
 For regular MACE, see [Standalone short-range MACE](#standalone-short-range-mace).
 
 The original setup is a one-GPU example for Gen-5 water using the custom FFDirect interface in i-PI 3.3.1. i-PI evolves the ring polymer. One Symmetrix call returns the physical energies, forces and potential virials for up to 32 independent bead geometries. There are 384 atoms per bead and 12,288 atom instances per full call. Do not concatenate these into one periodic box. The neural graph is disconnected and each bead has its own electrostatic field. i-PI alone applies the springs and thermostat.
@@ -63,7 +65,7 @@ The word `foundation` selects the optimized CUDA evaluator. It does not change
 the input weights or require a pretrained foundation model.
 
 Use the standard CUDA Python build from this branch. Set `DEV` to the directory
-containing this file and `INPUTS` to the original i-PI templates. Convert a
+containing this file and `STRUCTURE` to an absolute path to your periodic extended XYZ. Convert a
 trusted H/O training checkpoint once in the MACE environment.
 
 ```bash
@@ -73,10 +75,10 @@ python -m symmetrix.cli.extract_mace --model /path/to/water.model \
 export SHORT_MODEL="$PWD/water.json"
 mkdir nvt trpmd
 (cd nvt && python "$DEV/run.py" --mace "$SHORT_MODEL" --method foundation \
-  --inputs "$INPUTS" --state associated --mode nvt --beads 32 --batch 32 \
+  --structure "$STRUCTURE" --mode nvt --beads 32 --batch 32 \
   --warmup 8 --steps 60 --record)
 (cd trpmd && python "$DEV/run.py" --mace "$SHORT_MODEL" --method foundation \
-  --inputs "$INPUTS" --state associated --mode trpmd --beads 32 --batch 32 \
+  --structure "$STRUCTURE" --mode trpmd --beads 32 --batch 32 \
   --warmup 8 --steps 60 --record --restart ../nvt/RESTART)
 ```
 
@@ -107,7 +109,7 @@ barostat and random stream belong to i-PI. There is no socket or LAMMPS process.
   graph for each periodic cell. This is a separate backend with its own
   architecture checks. Neither path turns an unsupported LSC into local MACE.
 
-Run `test_inputs.py` with INPUTS set. For `test_short_mace.py`, set GEN5 to the
+The input tests use the bundled `template.xml`. For `test_short_mace.py`, set GEN5 to the
 water fixture directory, SHORT_METHOD to foundation, SHORT_MODEL to the JSON
 and SHORT_REF to a directory containing independent FP64 PyTorch predictions.
 Each named NPZ contains x, cell, z, energy, forces and virial in Å and eV.
@@ -253,7 +255,7 @@ sign. The tables contribute no cell stress. An out-of-range distance is an
 error. Without `--walls` only the MACE energy and its derivatives are used.
 The walls do not model explicit carbon atoms.
 
-Add `--structure /absolute/path/slab.xyz --walls /absolute/path/walls.json`
+Set `STRUCTURE` to your slab and add `--walls /absolute/path/walls.json`
 to **both** of the commands above, including the TRPMD restart. Preserve
 the desired isotope masses in the extended XYZ. Use a fixed cell with
 `--mode nvt` or `--mode trpmd`. For classical in-plane NPT use the LAMMPS
@@ -274,13 +276,13 @@ argument is the **physical lateral pressure in bar**. Here 4,000,000 bar
 means 400 GPa. Work in a fresh directory on one GPU.
 
 ```bash
-python "$DEV/run.py" --inputs "$INPUTS" --state associated \
+python "$DEV/run.py" \
   --mace "$SHORT_MODEL" --method foundation --structure "$SLAB" --walls "$WALLS" \
   --mode npt-xy --pressure-bar 4000000 --temperature-k 300 \
   --beads 32 --batch 32 --warmup 20 --steps 100 --record
 ```
 
-The `associated` flag selects the i-PI template. The slab file supplies
+The runner uses the bundled `template.xml`. The slab file supplies
 the cell, positions and isotope masses. Both `--structure` and `--walls`
 are required. The runner removes the original PLUMED and bias inputs.
 Set `--batch 1` for scalar i-PI at the same bead count. The ordinary
@@ -323,4 +325,4 @@ checkpoints in Python, use `with lateral.lateral_input():` around
 The runner's `--restart` loads bead and cell initialization data only.
 
 Run `python -m pytest -q "$DEV/test_lateral.py" "$DEV/test_inputs.py" "$DEV/test_slabs.py"`
-with `INPUTS` set and `SLAB_MODEL` pointing to the exported H/O JSON.
+with `SLAB_MODEL` pointing to the exported H/O JSON.
